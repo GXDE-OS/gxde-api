@@ -61,6 +61,25 @@ func IsMains(dev *gudev.Device) bool {
 	return subsystem == subsystemPowerSupply && strings.EqualFold(attrType, "mains")
 }
 
+// IsSystemLinePower reports whether dev is a possible source of system power.
+// Unlike IsMains, it includes USB inputs and excludes peripheral supplies.
+func IsSystemLinePower(dev *gudev.Device) bool {
+	return dev.GetSubsystem() == subsystemPowerSupply &&
+		isLinePower(dev.GetSysfsAttr("type"), dev.GetSysfsAttr("scope"), dev.HasSysfsAttr("online"))
+}
+
+func isLinePower(kind, scope string, hasOnline bool) bool {
+	switch strings.ToLower(kind) {
+	case "mains":
+		// Legacy adapters often lack scope. A missing online reading on a
+		// known adapter must still be reported as an error by ACOnline.
+		return !strings.EqualFold(scope, "device")
+	case "usb", "usb_dcp", "usb_cdp", "usb_aca", "usb_c", "usb_pd", "usb_pd_drp", "brickid":
+		return hasOnline && strings.EqualFold(scope, "system")
+	}
+	return false
+}
+
 func GetDevices(client *gudev.Client) []*gudev.Device {
 	return client.QueryBySubsystem(subsystemPowerSupply)
 }
