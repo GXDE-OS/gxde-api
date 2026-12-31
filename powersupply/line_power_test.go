@@ -29,3 +29,28 @@ func TestLinePowerTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestAggregateOnline(t *testing.T) {
+	for _, tc := range []struct {
+		readings                []string
+		exists, online, wantErr bool
+	}{
+		{nil, false, false, false},
+		{[]string{"0"}, true, false, false},
+		{[]string{"1"}, true, true, false},
+		{[]string{"0", "0", "1"}, true, true, false},
+		{[]string{"1", "0", "0"}, true, true, false},
+		{[]string{"0", "0", "0"}, true, false, false},
+		{[]string{"0", "2"}, true, true, false},
+		{[]string{"", "1"}, true, true, false},
+		{[]string{"1", ""}, true, true, false},
+		{[]string{"0", ""}, true, false, true},
+		{[]string{"bad", "0"}, true, false, true},
+	} {
+		exists, online, err := aggregateOnline(tc.readings)
+		if exists != tc.exists || online != tc.online || (err != nil) != tc.wantErr {
+			t.Errorf("aggregateOnline(%q) = (%t, %t, %v), want (%t, %t, error=%t)",
+				tc.readings, exists, online, err, tc.exists, tc.online, tc.wantErr)
+		}
+	}
+}
