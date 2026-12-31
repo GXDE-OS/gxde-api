@@ -21,15 +21,14 @@ package powersupply
 
 import (
 	"errors"
-	"pkg.deepin.io/gir/gudev-1.0"
-	"pkg.deepin.io/dde/api/powersupply/battery"
+	"fmt"
 	"strings"
+
+	"pkg.deepin.io/dde/api/powersupply/battery"
+	"pkg.deepin.io/gir/gudev-1.0"
 )
 
-const (
-	subsystemPowerSupply = "power_supply"
-	propPsyOnline        = "POWER_SUPPLY_ONLINE"
-)
+const subsystemPowerSupply = "power_supply"
 
 var errClientIsNil = errors.New("gudev.Client is nil")
 
@@ -61,6 +60,25 @@ func IsMains(dev *gudev.Device) bool {
 	return subsystem == subsystemPowerSupply && strings.EqualFold(attrType, "mains")
 }
 
+// IsSystemLinePower reports whether dev is a possible source of system power.
+// Unlike IsMains, it includes USB inputs and excludes peripheral supplies.
+func IsSystemLinePower(dev *gudev.Device) bool {
+	return dev.GetSubsystem() == subsystemPowerSupply &&
+		isLinePower(dev.GetSysfsAttr("type"), dev.GetSysfsAttr("scope"), dev.HasSysfsAttr("online"))
+}
+
+func isLinePower(kind, scope string, hasOnline bool) bool {
+	switch strings.ToLower(kind) {
+	case "mains":
+		// Legacy adapters often lack scope. A missing online reading on a
+		// known adapter must still be reported as an error by ACOnline.
+		return !strings.EqualFold(scope, "device")
+	case "usb", "usb_dcp", "usb_cdp", "usb_aca", "usb_c", "usb_pd", "usb_pd_drp", "brickid":
+		return hasOnline && strings.EqualFold(scope, "system")
+	}
+	return false
+}
+
 func GetDevices(client *gudev.Client) []*gudev.Device {
 	return client.QueryBySubsystem(subsystemPowerSupply)
 }
@@ -69,7 +87,7 @@ func getClient() *gudev.Client {
 	return gudev.NewClient([]string{subsystemPowerSupply})
 }
 
-// return exist, online, error
+// ACOnline reports whether a system power input exists and whether any is online.
 func ACOnline() (bool, bool, error) {
 	client := getClient()
 	if client == nil {
@@ -82,20 +100,33 @@ func ACOnline() (bool, bool, error) {
 			dev.Unref()
 		}
 	}()
-	var ac *gudev.Device
+	return ACOnlineFromDevices(devices)
+}
+
+// ACOnlineFromDevices checks a freshly enumerated snapshot. The caller retains
+// ownership of the devices. An online input is conclusive even if other inputs
+// could not be read. Otherwise an error means the online state is unknown.
+func ACOnlineFromDevices(devices []*gudev.Device) (exists, online bool, err error) {
+	var readings []string
 	for _, dev := range devices {
-		if IsMains(dev) {
-			ac = dev
-			break
+		if IsSystemLinePower(dev) {
+			readings = append(readings, dev.GetSysfsAttr("online"))
 		}
 	}
-	if ac == nil {
-		return false, false, nil
+	return aggregateOnline(readings)
+}
+
+func aggregateOnline(readings []string) (exists, online bool, err error) {
+	for _, value := range readings {
+		switch value {
+		case "0":
+		case "1", "2": // Linux uses 2 for programmable supplies (USB PD PPS).
+			return true, true, nil
+		default:
+			err = fmt.Errorf("invalid power supply online value %q", value)
+		}
 	}
-	if !ac.HasProperty(propPsyOnline) {
-		return true, false, errors.New("no property " + propPsyOnline)
-	}
-	return true, ac.GetPropertyAsBoolean(propPsyOnline), nil
+	return len(readings) != 0, false, err
 }
 
 func GetSystemBatteryInfos() ([]*battery.BatteryInfo, error) {
